@@ -1,6 +1,8 @@
 /** 管理员总览按统计来源展示独立的加载与失败状态。 */
+import { useId } from 'react'
 import { Calendar, Loader2, Shield, UserRound } from 'lucide-react'
 import type { AdminDashboardResults, AdminDashboardSection } from '@/api/dashboard'
+import { RefreshButton } from '@/components/common/RefreshButton'
 import type { DashboardErrors, DashboardLoading } from './useDashboardStats'
 
 interface Metric {
@@ -18,44 +20,82 @@ interface Props {
   data: AdminDashboardResults
   loading: DashboardLoading
   errors: DashboardErrors
+  refreshing: boolean
+  onRefresh: () => void
 }
 
-/** 一组查询只影响自己的指标，刷新中保留上次真实值并显示加载遮罩。 */
-function MetricGroupCards({ group, loading, error }: {
-  group: MetricGroup
+/** 刷新中保留上次真实值，加载遮罩只覆盖对应指标。 */
+function MetricCard({ metric, loading, errorId }: {
+  metric: Metric
   loading: boolean
-  error?: string
+  errorId?: string
 }) {
+  const value = metric.value == null
+    ? (metric.value === null && metric.format === 'limit' ? '不限' : '-')
+    : metric.format === 'amount' ? `¥${metric.value.toFixed(2)}` : metric.value
+
   return (
-    <div className="relative space-y-2 rounded-lg" aria-busy={loading}>
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-        {group.metrics.map(metric => {
-          const value = metric.value == null
-            ? (metric.value === null && metric.format === 'limit' ? '不限' : '-')
-            : metric.format === 'amount' ? `¥${metric.value.toFixed(2)}` : metric.value
-          return (
-            <div key={metric.label} className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700">
-              <p className="text-xl sm:text-2xl font-semibold text-slate-900 dark:text-slate-100 truncate">{value}</p>
-              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">{metric.label}</p>
-            </div>
-          )
-        })}
-      </div>
-      {error && <p role="status" className="text-sm text-red-600 dark:text-red-400 break-words">{error}</p>}
+    <div
+      className="relative min-w-0 rounded-lg border border-slate-100 bg-slate-50 p-2.5 sm:p-3 dark:border-slate-700 dark:bg-slate-800"
+      aria-busy={loading}
+      aria-describedby={errorId}
+    >
+      <p className="text-xl sm:text-2xl font-semibold tabular-nums text-slate-900 dark:text-slate-100 [overflow-wrap:anywhere]">{value}</p>
+      <p className="mt-1 text-xs sm:text-sm text-slate-500 dark:text-slate-400">{metric.label}</p>
       {loading && (
         <div className="absolute inset-0 rounded-lg bg-white/70 dark:bg-slate-900/70 flex items-center justify-center">
-          <Loader2 className="w-5 h-5 animate-spin text-slate-500 dark:text-slate-300" aria-label="加载中" />
+          <Loader2 className="w-5 h-5 motion-safe:animate-spin text-slate-500 dark:text-slate-300" aria-hidden="true" />
         </div>
       )}
     </div>
   )
 }
 
+/** 各卡片共用一层网格；错误单独展示，避免占用卡片位置。 */
+function MetricGrid({ groups, columns, loading, errors }: Pick<Props, 'loading' | 'errors'> & {
+  groups: MetricGroup[]
+  columns: string
+}) {
+  const errorId = useId()
+  const failedGroups = new Map<AdminDashboardSection, string[]>()
+  for (const { section, metrics } of groups) {
+    if (errors[section]) {
+      failedGroups.set(section, [...(failedGroups.get(section) ?? []), ...metrics.map(metric => metric.label)])
+    }
+  }
+
+  return (
+    <>
+      <div className={`grid grid-cols-2 gap-2 sm:gap-3 max-md:[&>:last-child:nth-child(odd)]:col-span-2 ${columns}`}>
+        {groups.flatMap(group => group.metrics.map(metric => (
+          <MetricCard
+            key={`${group.section}:${metric.label}`}
+            metric={metric}
+            loading={loading[group.section]}
+            errorId={errors[group.section] ? `${errorId}-${group.section}` : undefined}
+          />
+        )))}
+      </div>
+      <div
+        role="status"
+        className={failedGroups.size ? 'space-y-1 text-sm text-red-600 dark:text-red-400 break-words' : 'sr-only'}
+      >
+        {Array.from(failedGroups, ([section, labels]) => (
+          <p key={section} id={`${errorId}-${section}`}>
+            {labels.join('、')}：{errors[section]}
+          </p>
+        ))}
+      </div>
+    </>
+  )
+}
+
 /** 将全局、当日和本人指标放入同一管理看板，保留各统计口径。 */
-export function AdminDashboardStats({ data, loading, errors }: Props) {
+export function AdminDashboardStats({ data, loading, errors, refreshing, onRefresh }: Props) {
   const overview: MetricGroup[] = [
+    { section: 'accounts', metrics: [{ label: '总账号数', value: data.accounts?.total_cookies }] },
+    { section: 'online', metrics: [{ label: '在线账号数', value: data.online?.online_cookies }] },
     { section: 'accounts', metrics: [
-      { label: '总账号数', value: data.accounts?.total_cookies },
       { label: '启用账号数', value: data.accounts?.active_cookies },
       { label: '已配置密码', value: data.accounts?.password_configured },
     ] },
@@ -65,11 +105,8 @@ export function AdminDashboardStats({ data, loading, errors }: Props) {
       { label: '全部关键词', value: data.keywords?.total_keywords },
       { label: '启用关键词', value: data.keywords?.active_keywords },
     ] },
-    { section: 'orders', metrics: [
-      { label: '全部订单', value: data.orders?.all_orders },
-      { label: '有效订单', value: data.orders?.total_orders },
-    ] },
-    { section: 'online', metrics: [{ label: '在线账号数', value: data.online?.online_cookies }] },
+    { section: 'all-orders', metrics: [{ label: '全部订单', value: data['all-orders']?.all_orders }] },
+    { section: 'effective-orders', metrics: [{ label: '有效订单', value: data['effective-orders']?.total_orders }] },
     { section: 'replies', metrics: [
       { label: '今日回复', value: data.replies?.today_reply_count },
       { label: '昨日回复', value: data.replies?.yesterday_reply_count },
@@ -100,15 +137,16 @@ export function AdminDashboardStats({ data, loading, errors }: Props) {
     ] },
   ]
   const sections = [
-    { title: '全局概览', icon: Shield, groups: overview },
-    { title: '今日表现', icon: Calendar, groups: today },
-    { title: '本人回复与额度', icon: UserRound, groups: personal },
+    { title: '全局概览', icon: Shield, groups: overview, columns: 'md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6' },
+    { title: '今日表现', icon: Calendar, groups: today, columns: 'md:grid-cols-4 md:max-2xl:[&>:last-child]:col-span-2 2xl:grid-cols-7' },
+    { title: '本人回复与额度', icon: UserRound, groups: personal, columns: 'md:grid-cols-3 md:max-lg:[&>:last-child]:col-span-2 lg:grid-cols-5' },
   ]
 
   return (
     <div className="vben-card">
-      <div className="vben-card-header">
+      <div className="vben-card-header gap-2">
         <h2 className="vben-card-title flex items-center gap-2"><Shield className="w-4 h-4" />管理员统计</h2>
+        <RefreshButton label="刷新统计" loading={refreshing} onRefresh={onRefresh} />
       </div>
       <div className="vben-card-body space-y-5">
         {sections.map(section => (
@@ -116,11 +154,7 @@ export function AdminDashboardStats({ data, loading, errors }: Props) {
             <h3 className="text-sm font-medium text-slate-700 dark:text-slate-200 flex items-center gap-2">
               <section.icon className="w-4 h-4" />{section.title}
             </h3>
-            <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-3 items-start">
-              {section.groups.map(group => (
-                <MetricGroupCards key={group.section} group={group} loading={loading[group.section]} error={errors[group.section]} />
-              ))}
-            </div>
+            <MetricGrid groups={section.groups} columns={section.columns} loading={loading} errors={errors} />
           </section>
         ))}
       </div>
